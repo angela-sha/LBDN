@@ -3,6 +3,7 @@ import warnings
 from argparse import ArgumentParser
 from train import *
 from evaluate import *
+from canonicalization import split, split_toy
 warnings.filterwarnings("ignore")
 
 def main(args):
@@ -128,6 +129,11 @@ def main(args):
             evaluate_toy(config)
         else:
             evaluate(config)
+    elif config.mode == 'split':
+        if config.model == 'Toy':
+            split_toy(config)
+        else:
+            split(config)
     
 
 if __name__ == '__main__':
@@ -169,7 +175,9 @@ if __name__ == '__main__':
     parser.add_argument('--save_freq', type=int, default=5,
                         help="save a checkpoint every N epochs (Toy model also keeps a "
                              "permanent snapshot per interval, not just the latest)")
-    
+    parser.add_argument('--split_data', type=str, default=None,
+            help='Path to the .npz file containing row repetition data')
+     
     args = parser.parse_args()
 
     main(args)

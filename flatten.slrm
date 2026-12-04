@@ -1,0 +1,52 @@
+#!/bin/bash
+#SBATCH --qos normal
+#SBATCH --gres=gpu:l40s:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=20GB
+#SBATCH --output=./slurm_logs/%j.out
+#SBATCH --error=./slurm_logs/%j.error
+#SBATCH --time 03:00:00
+
+WORKING_DIR=$(TMPDIR="${SLURM_TMPDIR:-$TMPDIR}" mktemp -d)
+ENV_DIR="${WORKING_DIR}/env"
+
+if [ ! -d "$WORKING_DIR" ] || [ ! -w "$WORKING_DIR" ]; then
+	echo "Environment directory ${ENV_DIR} not writable. Aborting." >&2
+	exit 1
+fi
+
+module load python/3.14
+virtualenv --no-download "$ENV_DIR" || exit 1
+source "${ENV_DIR}/bin/activate" || exit 1
+pip install --no-index --upgrade pip
+pip install --no-index -r requirements.txt
+
+# Sets train path only if unset
+: "${TRAIN_PATH:=/scratch/$USER/datasets/MNIST}"
+EPOCHS=10
+PRINT_FREQ=100
+
+PROJECT_DIR=$HOME/projects/aip-papernot/shared/verifying-robust-networks
+
+echo "Beginning training run"
+for train_arch in Orthogon Plain; do
+	echo "Beginning train with $train_arch"
+	MODEL_FOLDER="Toy-${train_arch}-small-gamma1.0-w128-d2-xent"
+	ROOT_DIR="${PROJECT_DIR}/lbdn_training/saved_models"
+	MODEL_PATH="${PROJECT_DIR}/lbdn_training/saved_models_seed123/mnist/${MODEL_FOLDER}/model.ckpt"
+	SPLIT_PATH="${PROJECT_DIR}/lbdn_training/saved_models_seed123/mnist/beta_n_analysis/per_neuron"
+	# python -u canonicalization.py mnist "$MODEL_FOLDER" "$MODEL_PATH" "$SPLIT_PATH"
+	python -u main.py \
+		--mode split \
+		--model Toy \
+		--layer "$train_arch" \
+		--split_data "$SPLIT_PATH" \
+		--resume \
+		--root_dir "$ROOT_DIR" \
+		--depth 2 \
+		--dataset mnist \
+		--scale small
+	echo "Completed train with $train_arch"
+done
+
+deactivate
