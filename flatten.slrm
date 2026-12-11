@@ -36,6 +36,12 @@ for train_arch in Orthogon Plain; do
 	MODEL_PATH="${PROJECT_DIR}/lbdn_training/saved_models_seed123/mnist/${MODEL_FOLDER}/model.ckpt"
 	SPLIT_PATH="${PROJECT_DIR}/lbdn_training/saved_models_seed123/mnist/beta_n_analysis/per_neuron"
 	# python -u canonicalization.py mnist "$MODEL_FOLDER" "$MODEL_PATH" "$SPLIT_PATH"
+	if [[ "$train_arch" == Plain ]]; then
+		TEST_NO=2
+	else
+		TEST_NO=0
+	fi
+
 	python -u main.py \
 		--mode split \
 		--model Toy \
@@ -45,7 +51,8 @@ for train_arch in Orthogon Plain; do
 		--root_dir "$ROOT_DIR" \
 		--depth 2 \
 		--dataset mnist \
-		--scale small
+		--scale small \
+		--dropout 0
 	echo "Completed train with $train_arch"
 done
 

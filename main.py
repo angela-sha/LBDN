@@ -177,6 +177,8 @@ if __name__ == '__main__':
                              "permanent snapshot per interval, not just the latest)")
     parser.add_argument('--split_data', type=str, default=None,
             help='Path to the .npz file containing row repetition data')
+    parser.add_argument('--test_no', type=int, default=0,
+                        help="Unit test number (split mode only)")
      
     args = parser.parse_args()
 

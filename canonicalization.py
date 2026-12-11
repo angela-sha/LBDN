@@ -7,6 +7,7 @@ import torch
 import numpy as np
 from torch import nn
 from pathlib import Path
+from types import SimpleNamespace
 
 from dataset import getDataLoader
 from model import getModel
@@ -46,24 +47,14 @@ def split_toy(config):
     print(model.width, model.depth, model.model)
     criterion = getLoss(config)
     Lr = config.lr
-    opt = torch.optim.Adam(model.parameters(), lr=Lr, weight_decay=0)
-    ckpt_path = f"{config.train_dir}/model.ckpt"
-    print(ckpt_path)
-    split_dir = config.split_data + f"/Toy-{config.layer}-small-gamma1.0-w128-d2-xent__model.npz"
-    split_data = np.load(split_dir)
-    ckpt = torch.load(ckpt_path, map_location='cuda', weights_only=False)
-    if isinstance(ckpt, dict) and 'model' in ckpt:
-        model.load_state_dict(ckpt['model'])
-        opt.load_state_dict(ckpt['optimizer'])
-        start_epoch = ckpt['epoch'] + 1
-    else: # backwards compatibility
-        model.load_state_dict(ckpt)
+    model, split_data, trainLoader, testLoader = load_model(config, model)
     print(model.width, model.depth, model.model)
-    split_model = split_inner(model, split_data)
+    split_model = split_inner(model, split_data, config.test_no == 2)
     print(model.width, model.depth, model.model)
-    trainLoader, testLoader = getDataLoader(config)
     n, Loss, Acc, OLoss, OAcc, Delta = 0, 0.0, 0.0, 0.0, 0.0, 0.0
     Size, NewSize = 0.0, 0.0
+    save_file = f"./Toy-{config.layer}-small-gamma1.0-w128-d2-xent_canonical.pth"
+    torch.save(split_model.state_dict(), save_file)
     with torch.no_grad():
         for batch_idx, batch in enumerate(testLoader):
             x, y = batch[0].cuda(), batch[1].cuda()
@@ -88,15 +79,91 @@ def split_toy(config):
     print(Size, Size/n)
     print(Delta, Delta/n)
 
-def split_inner(model, splits):
+def print_trace_hook(name):
+    def hook(module, input, output):
+        in_shape = tuple(input[0].shape) if isinstance(input, tuple) else tuple(input.shape)
+        out_shape = tuple(output.shape) if isinstance(output, torch.Tensor) else [tuple(o.shape) for o in output]
+        print(f"{name:<25} | {module.__class__.__name__:<15} | {input} -> {output}")
+    return hook
+
+def load_model(config, model):
+    match config.test_no:
+        case 0:
+            ckpt_path = f"{config.train_dir}/model.ckpt"
+            print(ckpt_path)
+            split_dir = config.split_data + f"/Toy-{config.layer}-small-gamma1.0-w128-d2-xent__model.npz"
+            split_data = np.load(split_dir)
+            ckpt = torch.load(ckpt_path, map_location='cuda', weights_only=False)
+            if isinstance(ckpt, dict) and 'model' in ckpt:
+                model.load_state_dict(ckpt['model'])
+            else: # backwards compatibility
+                model.load_state_dict(ckpt)
+            trainLoader, testLoader = getDataLoader(config)
+            return model, split_data, trainLoader, testLoader
+        case 1:
+            assert config.layer == "Plain", f"Unsupported model type for this test, got {config.model}"
+            print(model.state_dict()["model.0.weight"].shape)
+            id_layer = torch.eye(128)
+            id_bias = torch.zeros((128,))
+            weight_dict = ({f"model.{3*x}.weight": id_layer for x in range(1,3)}
+                           | {"model.0.weight": torch.ones((128, 784)), "model.9.weight": torch.ones((10, 128))})
+            bias_dict = {f"model.{3*x}.bias": id_bias for x in range(3)} | {"model.9.bias": torch.zeros((10,))}
+            state_dict = weight_dict | bias_dict
+            model.load_state_dict(state_dict)
+            split_dir = config.split_data + f"/Toy-{config.layer}-small-gamma1.0-w128-d2-xent__model.npz"
+            split_data = np.load(split_dir)
+            trainLoader, testLoader = getDataLoader(config)
+            return model, split_data, trainLoader, testLoader
+        case 2:
+            assert config.layer == "Plain", f"Unsupported model type for this test, got {config.model}"
+            overlay_config = SimpleNamespace(
+                model = "Toy",
+                in_channels = 10,
+                img_size = 10,
+                num_classes = 10,
+                gamma = config.gamma,
+                layer = config.layer,
+                width = 10,
+                depth = config.depth,
+                dropout = config.dropout,
+                batchnorm = getattr(config, 'batchnorm', False),
+            )
+            model = getModel(overlay_config).cuda()
+            id_layer = torch.eye(10).cuda()
+            id_bias = torch.zeros((10,)).cuda()
+            weight_dict = ({f"model.{3*x}.weight": id_layer for x in range(4)})
+            bias_dict = {f"model.{3*x}.bias": id_bias for x in range(4)}
+            state_dict = weight_dict | bias_dict
+            model.load_state_dict(state_dict)
+
+            for name, module in model.named_modules():
+                if len(list(module.children())) == 0:
+                    module.register_forward_hook(print_trace_hook(name))
+
+            split_instance = torch.ones((10,)) * 2
+            split_data = {f"n_L{x}": split_instance for x in range(4)}
+            X = torch.ones((1000, 1, 1, 10))
+            y = torch.ones((1000,)).long()
+
+            dataset = torch.utils.data.TensorDataset(X, y)
+            trainLoader = None
+            testLoader = torch.utils.data.DataLoader(dataset, batch_size=32, shuffle=True)
+            return model, split_data, trainLoader, testLoader
+        case test_no:
+            raise ValueError(f"Unexpected test number: {test_no}")
+
+def split_inner(model, splits, raw_data=False):
     with torch.no_grad():
         previous_duplicated_indices = None
         layer_counter = 1
 
-        i = np.where(splits["pcts"] == 80)[0][0]
-        j = np.where(np.isclose(splits["eps"], 0.05))[0][0]
+        if raw_data:
+            n = splits
+        else:
+            i = np.where(splits["pcts"] == 80)[0][0]
+            j = np.where(np.isclose(splits["eps"], 0.05))[0][0]
 
-        n = {k: splits[k][i, j] for k in splits.files if k.startswith("n_")}
+            n = {k: splits[k][i, j] for k in splits.files if k.startswith("n_")}
 
         module_count = len(list(model.named_modules()))
         
@@ -123,8 +190,9 @@ def split_inner(model, splits):
                 if len(repeats) != num_rows:
                     print(repeats.shape, raw_weight.shape)
                     raise ValueError(f"{len(repeats)} != {num_rows}")
-                
-                duplicate_indices = torch.repeat_interleave(torch.arange(num_rows), repeats)
+
+                rows = torch.arange(num_rows).to(repeats.device)
+                duplicate_indices = torch.repeat_interleave(rows, repeats)
                 normed_weight = raw_weight / repeats.unsqueeze(1).to(raw_weight.device)
                 raw_weight = normed_weight[duplicate_indices, :]
 
