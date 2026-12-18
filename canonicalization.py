@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from dataset import getDataLoader
 from model import getModel
 from utils import *
+from fuse_lipschitz import FUSERS
 
 def split(config):
     model = getModel(config).cuda()
@@ -98,6 +99,13 @@ def load_model(config, model):
                 model.load_state_dict(ckpt['model'])
             else: # backwards compatibility
                 model.load_state_dict(ckpt)
+            # Lipschitz layers (e.g. Orthogon) compute their effective weight from the raw one
+            # (cayley(alpha * W / ||W||)), so splitting the raw weight is not function-preserving:
+            # fuse into plain nn.Linear / nn.ReLU first, as fuse_all.py does.
+            if config.layer in FUSERS:
+                model.eval()
+                fuse, _ = FUSERS[config.layer]
+                model = fuse(model).eval()
             trainLoader, testLoader = getDataLoader(config)
             return model, split_data, trainLoader, testLoader
         case 1:
@@ -206,8 +214,8 @@ def split_inner(model, splits, raw_data=False):
                     module.weight = nn.Parameter(raw_weight)
                 
                 if module.bias is not None:
-                    module.bias = nn.Parameter(module.bias[duplicate_indices])
-                
+                    module.bias = nn.Parameter((module.bias / repeats.to(module.bias.device))[duplicate_indices])
+
                 module.out_features = module.weight.shape[0]
                 previous_duplicated_indices = duplicate_indices
                 layer_counter += 1
